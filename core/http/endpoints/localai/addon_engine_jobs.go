@@ -13,6 +13,7 @@ import (
 	"github.com/mudler/LocalAI/core/services/addons/hostops"
 	"github.com/mudler/LocalAI/core/services/finetune"
 	"github.com/mudler/LocalAI/core/services/quantization"
+	pb "github.com/mudler/LocalAI/pkg/grpc/proto"
 )
 
 // engineBackendInfo is one backend that the fine-tuning and quantization
@@ -200,18 +201,51 @@ func (q QuantizationProgress) StopJob(ctx context.Context, userID, jobID string,
 	return q.Svc.StopJob(ctx, userID, jobID)
 }
 
+// fineTuneModelJobs is the part of the fine-tuning service the model
+// registration adapter uses. The service implements it.
+type fineTuneModelJobs interface {
+	GetJob(userID, jobID string) (*schema.FineTuneJob, error)
+	ListCheckpoints(ctx context.Context, userID, jobID string) ([]*pb.CheckpointInfo, error)
+	ExportModel(ctx context.Context, userID, jobID string, req schema.ExportRequest) (string, error)
+}
+
 // FineTuneModels adapts the fine-tuning service to the model registration
 // operation. A job the user does not hold is not found, and a job with an
-// export already running is a conflict; the service reports both as plain
+// export already running is a conflict. The service reports both as plain
 // errors, so they are checked here first.
-type FineTuneModels struct{ Svc *finetune.FineTuneService }
+type FineTuneModels struct{ Svc fineTuneModelJobs }
 
 var _ hostops.Exporter = FineTuneModels{}
 
-func (f FineTuneModels) ExportModel(ctx context.Context, userID, jobID string, req schema.ExportRequest) (string, error) {
+func (f FineTuneModels) job(userID, jobID string) (*schema.FineTuneJob, error) {
 	j, err := f.Svc.GetJob(userID, jobID)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", hostops.ErrNotFound, err)
+		return nil, fmt.Errorf("%w: %w", hostops.ErrNotFound, err)
+	}
+	return j, nil
+}
+
+// Checkpoints lists the checkpoints of a job the user holds. The path is the
+// server path that the export reads; the host never returns it.
+func (f FineTuneModels) Checkpoints(ctx context.Context, userID, jobID string) ([]hostops.Checkpoint, error) {
+	if _, err := f.job(userID, jobID); err != nil {
+		return nil, err
+	}
+	cps, err := f.Svc.ListCheckpoints(ctx, userID, jobID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]hostops.Checkpoint, 0, len(cps))
+	for _, cp := range cps {
+		out = append(out, hostops.Checkpoint{Step: cp.Step, Path: cp.Path, CreatedAt: cp.CreatedAt})
+	}
+	return out, nil
+}
+
+func (f FineTuneModels) ExportModel(ctx context.Context, userID, jobID string, req schema.ExportRequest) (string, error) {
+	j, err := f.job(userID, jobID)
+	if err != nil {
+		return "", err
 	}
 	if j.ExportStatus == "exporting" {
 		return "", fmt.Errorf("%w: an export of this job is running", hostops.ErrConflict)
@@ -219,12 +253,17 @@ func (f FineTuneModels) ExportModel(ctx context.Context, userID, jobID string, r
 	return f.Svc.ExportModel(ctx, userID, jobID, req)
 }
 
+// quantizationModelJobs is the part of the quantization service the model
+// registration adapter uses. The service implements it.
+type quantizationModelJobs interface {
+	GetJob(userID, jobID string) (*schema.QuantizationJob, error)
+	ImportModel(ctx context.Context, userID, jobID string, req schema.QuantizationImportRequest) (string, error)
+}
+
 // QuantizationModels adapts the quantization service to the model registration
 // operation. A job the user does not hold is not found, and a job that has not
 // completed, or whose import is running, is a conflict.
-type QuantizationModels struct {
-	Svc *quantization.QuantizationService
-}
+type QuantizationModels struct{ Svc quantizationModelJobs }
 
 var _ hostops.Importer = QuantizationModels{}
 

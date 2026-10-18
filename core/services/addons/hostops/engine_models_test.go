@@ -2,12 +2,16 @@
 package hostops
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mudler/LocalAI/core/schema"
 	"github.com/mudler/LocalAI/pkg/addons/contract"
@@ -15,11 +19,19 @@ import (
 
 type fakeExporter struct {
 	owner map[string]string
+	cps   []Checkpoint
 	path  string
 	calls int
 	user  string
 	req   schema.ExportRequest
 	err   error
+}
+
+func (f *fakeExporter) Checkpoints(_ context.Context, user, jobID string) ([]Checkpoint, error) {
+	if o, ok := f.owner[jobID]; !ok || (user != "" && o != user) {
+		return nil, fmt.Errorf("%w: job not found", ErrNotFound)
+	}
+	return f.cps, nil
 }
 
 func (f *fakeExporter) ExportModel(_ context.Context, user, jobID string, req schema.ExportRequest) (string, error) {
@@ -49,6 +61,13 @@ func (f *fakeImporter) ImportModel(_ context.Context, _ string, _ string, _ sche
 	return f.path, nil
 }
 
+// oneCheckpoint is the checkpoint a job of the fake has by default.
+var oneCheckpoint = []Checkpoint{{Step: 1, Path: "/out/ckpt-1"}}
+
+func newExporter(path string) *fakeExporter {
+	return &fakeExporter{owner: map[string]string{"j1": "u1"}, cps: oneCheckpoint, path: path}
+}
+
 func modelSpecs(t *testing.T, ex Exporter, im Importer) map[string]Spec {
 	t.Helper()
 	b := New(NewInFlight(), func(string, string) bool { return true }, contract.DefaultLimits())
@@ -58,8 +77,40 @@ func modelSpecs(t *testing.T, ex Exporter, im Importer) map[string]Spec {
 	return b.specs
 }
 
+// serveAs runs one operation through the channel handler as the given actor,
+// with a live envelope for it, and returns the status and the answer.
+func serveAs(t *testing.T, b *Broker, op, mode, user, args string) (int, contract.HostResponse) {
+	t.Helper()
+	end := b.inflight.Begin(contract.Envelope{
+		Request:   contract.Request{AddonID: "fine-tuning", OperationID: "op1", Generation: 1, Action: "start", Arguments: json.RawMessage(`{}`)},
+		Authority: contract.Authority{Actor: contract.Actor{UserID: user, CredentialID: "c1", Mode: mode}, Scope: "apply", ExpiresAt: time.Now().Add(time.Minute)},
+	})
+	defer end()
+	h := b.Handler("fine-tuning", "secret", []string{"finetune.", "quantize."})
+	body, _ := json.Marshal(contract.HostRequest{OperationID: "op1", Op: op, Arguments: json.RawMessage(args)})
+	req := httptest.NewRequest(http.MethodPost, "/host", bytes.NewReader(body))
+	req.Header.Set(contract.HostCredentialHeader, "secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var out contract.HostResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+// adminBroker builds a broker where every user holds the feature, and only the
+// user "admin" is an administrator.
+func adminBroker(t *testing.T, ex Exporter, im Importer) *Broker {
+	t.Helper()
+	b := New(NewInFlight(), func(string, string) bool { return true }, contract.DefaultLimits())
+	b.SetAdminCheck(func(user string) bool { return user == "admin" })
+	if err := RegisterEngineModels(b, ex, im); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestExportRegistersAModelAndReturnsOnlyItsName(t *testing.T) {
-	ex := &fakeExporter{owner: map[string]string{"j1": "u1"}, path: "/models/my-model"}
+	ex := newExporter("/models/my-model")
 	s := modelSpecs(t, ex, nil)
 	out, err := call(t, s["finetune.export"], "named-user", "u1", `{"jobId":"j1","name":"my-model","exportFormat":"lora"}`)
 	if err != nil {
@@ -76,8 +127,33 @@ func TestExportRegistersAModelAndReturnsOnlyItsName(t *testing.T) {
 	}
 }
 
+func TestExportUsesTheHighestStepCheckpoint(t *testing.T) {
+	ex := newExporter("/models/my-model")
+	ex.cps = []Checkpoint{{Step: 100, Path: "/out/ckpt-100"}, {Step: 300, Path: "/out/ckpt-300"}, {Step: 200, Path: "/out/ckpt-200"}}
+	s := modelSpecs(t, ex, nil)
+	if _, err := call(t, s["finetune.export"], "named-user", "u1", `{"jobId":"j1"}`); err != nil {
+		t.Fatal(err)
+	}
+	if ex.req.CheckpointPath != "/out/ckpt-300" {
+		t.Fatalf("export got checkpoint %q, want the highest step", ex.req.CheckpointPath)
+	}
+}
+
+func TestExportOfAJobWithNoCheckpointIsAConflictNamingIt(t *testing.T) {
+	ex := newExporter("/models/my-model")
+	ex.cps = nil
+	s := modelSpecs(t, ex, nil)
+	_, err := call(t, s["finetune.export"], "named-user", "u1", `{"jobId":"j1"}`)
+	if !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "checkpoint") {
+		t.Fatalf("got %v, want a conflict naming the checkpoint", err)
+	}
+	if ex.calls != 0 {
+		t.Fatalf("service called %d times for a job with no checkpoint", ex.calls)
+	}
+}
+
 func TestExportRefusesABadName(t *testing.T) {
-	ex := &fakeExporter{owner: map[string]string{"j1": "u1"}, path: "/models/x"}
+	ex := newExporter("/models/x")
 	s := modelSpecs(t, ex, nil)
 	long := strings.Repeat("a", 65)
 	for _, name := range []string{"../x", "a/b", "   ", long} {
@@ -92,7 +168,7 @@ func TestExportRefusesABadName(t *testing.T) {
 }
 
 func TestExportRefusesAnExportFormatThatIsNotListed(t *testing.T) {
-	ex := &fakeExporter{owner: map[string]string{"j1": "u1"}, path: "/models/x"}
+	ex := newExporter("/models/x")
 	s := modelSpecs(t, ex, nil)
 	for _, f := range []string{"adapter", "merged_8bit", "GGUF", "gguf "} {
 		args, _ := json.Marshal(map[string]string{"jobId": "j1", "exportFormat": f})
@@ -109,7 +185,8 @@ func TestExportRefusesAnExportFormatThatIsNotListed(t *testing.T) {
 }
 
 func TestExportOfAnotherUsersJobIsNotFound(t *testing.T) {
-	ex := &fakeExporter{owner: map[string]string{"j1": "u2"}, path: "/models/x"}
+	ex := newExporter("/models/x")
+	ex.owner = map[string]string{"j1": "u2"}
 	s := modelSpecs(t, ex, nil)
 	if _, err := call(t, s["finetune.export"], "named-user", "u1", `{"jobId":"j1"}`); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("got %v", err)
@@ -117,7 +194,7 @@ func TestExportOfAnotherUsersJobIsNotFound(t *testing.T) {
 }
 
 func TestExportRunsOncePerOperationID(t *testing.T) {
-	ex := &fakeExporter{owner: map[string]string{"j1": "u1"}, path: "/models/my-model"}
+	ex := newExporter("/models/my-model")
 	b := New(NewInFlight(), func(string, string) bool { return true }, contract.DefaultLimits())
 	if err := RegisterEngineModels(b, ex, nil); err != nil {
 		t.Fatal(err)
@@ -138,7 +215,7 @@ func TestExportRunsOncePerOperationID(t *testing.T) {
 }
 
 func TestExportRefusesAReturnedPathThatIsNotAModelName(t *testing.T) {
-	ex := &fakeExporter{owner: map[string]string{"j1": "u1"}, path: "/models/bad name"}
+	ex := newExporter("/models/bad name")
 	s := modelSpecs(t, ex, nil)
 	if _, err := call(t, s["finetune.export"], "named-user", "u1", `{"jobId":"j1"}`); err == nil || errors.Is(err, ErrBadRequest) {
 		t.Fatalf("want an outage error, got %v", err)
@@ -165,14 +242,68 @@ func TestImportOfAJobThatIsNotCompletedIsAConflict(t *testing.T) {
 	}
 }
 
-func TestModelOperationsAreApplyAndIdempotent(t *testing.T) {
-	s := modelSpecs(t, &fakeExporter{}, &fakeImporter{})
+func TestModelOperationsAreApplyAndIdempotentAndAdminOnly(t *testing.T) {
+	s := modelSpecs(t, newExporter("/models/x"), &fakeImporter{})
 	for _, op := range []string{"finetune.export", "quantize.import"} {
-		if s[op].Scope != "apply" || !s[op].Idempotent {
-			t.Fatalf("%s: scope=%q idempotent=%v", op, s[op].Scope, s[op].Idempotent)
+		if s[op].Scope != "apply" || !s[op].Idempotent || !s[op].Admin {
+			t.Fatalf("%s: scope=%q idempotent=%v admin=%v", op, s[op].Scope, s[op].Idempotent, s[op].Admin)
 		}
 	}
 	if s["finetune.export"].Feature != featureFineTuning || s["quantize.import"].Feature != featureQuantization {
 		t.Fatalf("features: %q %q", s["finetune.export"].Feature, s["quantize.import"].Feature)
+	}
+}
+
+func TestExportIsRefusedForAFeatureHoldingNonAdmin(t *testing.T) {
+	ex := newExporter("/models/my-model")
+	b := adminBroker(t, ex, nil)
+	code, out := serveAs(t, b, "finetune.export", "named-user", "u1", `{"jobId":"j1"}`)
+	if code != http.StatusForbidden || out.Error == nil || out.Error.Code != contract.HostFeature {
+		t.Fatalf("%d %+v", code, out.Error)
+	}
+	if ex.calls != 0 {
+		t.Fatalf("service called %d times for a non-admin", ex.calls)
+	}
+}
+
+func TestExportIsAllowedForAnAdmin(t *testing.T) {
+	ex := newExporter("/models/my-model")
+	ex.owner = map[string]string{"j1": "admin"}
+	b := adminBroker(t, ex, nil)
+	code, out := serveAs(t, b, "finetune.export", "named-user", "admin", `{"jobId":"j1"}`)
+	if code != http.StatusOK || out.Error != nil {
+		t.Fatalf("%d %+v", code, out.Error)
+	}
+}
+
+func TestImportIsRefusedForAFeatureHoldingNonAdmin(t *testing.T) {
+	im := &fakeImporter{path: "/models/q-model"}
+	b := adminBroker(t, nil, im)
+	code, out := serveAs(t, b, "quantize.import", "named-user", "u1", `{"jobId":"q1"}`)
+	if code != http.StatusForbidden || out.Error == nil || out.Error.Code != contract.HostFeature {
+		t.Fatalf("%d %+v", code, out.Error)
+	}
+	if im.calls != 0 {
+		t.Fatalf("service called %d times for a non-admin", im.calls)
+	}
+}
+
+func TestImportIsAllowedForAnAdmin(t *testing.T) {
+	im := &fakeImporter{path: "/models/q-model"}
+	b := adminBroker(t, nil, im)
+	code, out := serveAs(t, b, "quantize.import", "named-user", "admin", `{"jobId":"q1"}`)
+	if code != http.StatusOK || out.Error != nil {
+		t.Fatalf("%d %+v", code, out.Error)
+	}
+}
+
+func TestLocalOwnerCountsAsAdminOnlyInLocalOwnerMode(t *testing.T) {
+	ex := newExporter("/models/my-model")
+	b := adminBroker(t, ex, nil)
+	if code, out := serveAs(t, b, "finetune.export", "local-owner", "local-owner", `{"jobId":"j1"}`); code != http.StatusOK {
+		t.Fatalf("local owner: %d %+v", code, out.Error)
+	}
+	if code, _ := serveAs(t, b, "finetune.export", "named-user", "local-owner", `{"jobId":"j1"}`); code != http.StatusForbidden {
+		t.Fatalf("named user with the owner's id: got %d", code)
 	}
 }

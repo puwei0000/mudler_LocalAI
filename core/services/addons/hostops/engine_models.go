@@ -17,6 +17,8 @@ import (
 // The host writes the model config from the job's own output; the path the
 // service returns is read only for its base name.
 type Exporter interface {
+	// Checkpoints lists the checkpoints of the job, as the user sees them.
+	Checkpoints(ctx context.Context, userID, jobID string) ([]Checkpoint, error)
 	ExportModel(ctx context.Context, userID, jobID string, req schema.ExportRequest) (string, error)
 }
 
@@ -50,7 +52,7 @@ func RegisterEngineModels(b *Broker, ex Exporter, im Importer) error {
 }
 
 func exportSpec(ex Exporter) Spec {
-	return Spec{Op: "finetune.export", Scope: "apply", Feature: featureFineTuning, Idempotent: true, Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
+	return Spec{Op: "finetune.export", Scope: "apply", Feature: featureFineTuning, Idempotent: true, Admin: true, Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
 		var a struct {
 			JobID        string `json:"jobId"`
 			Name         string `json:"name"`
@@ -69,7 +71,17 @@ func exportSpec(ex Exporter) Spec {
 		if a.ExportFormat != "" && !exportFormats[a.ExportFormat] {
 			return nil, fmt.Errorf("%w: exportFormat is not an export format", ErrBadRequest)
 		}
-		path, err := ex.ExportModel(ctx, userKey(c), a.JobID, schema.ExportRequest{Name: name, ExportFormat: a.ExportFormat})
+		// The export works from one checkpoint of the job. The service never
+		// picks one, so the host takes the latest, and refuses a job with none.
+		cps, err := ex.Checkpoints(ctx, userKey(c), a.JobID)
+		if err != nil {
+			return nil, err
+		}
+		ckpt, ok := latestCheckpoint(cps)
+		if !ok {
+			return nil, fmt.Errorf("%w: the job has no checkpoint to export; a checkpoint is saved when the job runs", ErrConflict)
+		}
+		path, err := ex.ExportModel(ctx, userKey(c), a.JobID, schema.ExportRequest{Name: name, ExportFormat: a.ExportFormat, CheckpointPath: ckpt.Path})
 		if err != nil {
 			return nil, err
 		}
@@ -78,7 +90,7 @@ func exportSpec(ex Exporter) Spec {
 }
 
 func importSpec(im Importer) Spec {
-	return Spec{Op: "quantize.import", Scope: "apply", Feature: featureQuantization, Idempotent: true, Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
+	return Spec{Op: "quantize.import", Scope: "apply", Feature: featureQuantization, Idempotent: true, Admin: true, Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
 		var a struct {
 			JobID string `json:"jobId"`
 			Name  string `json:"name"`
@@ -123,4 +135,20 @@ func modelResult(path string) (json.RawMessage, error) {
 		return nil, errors.New("registered model has no usable name")
 	}
 	return marshal(map[string]string{"model": name})
+}
+
+// latestCheckpoint returns the checkpoint with the highest step that has a
+// path. The path stays on the host; no result carries it.
+func latestCheckpoint(cps []Checkpoint) (Checkpoint, bool) {
+	var best Checkpoint
+	found := false
+	for _, cp := range cps {
+		if cp.Path == "" {
+			continue
+		}
+		if !found || cp.Step > best.Step {
+			best, found = cp, true
+		}
+	}
+	return best, found
 }

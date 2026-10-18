@@ -53,7 +53,9 @@ func (a *Application) newAddonHostOps(m *addons.Manager, limits contract.Limits)
 		return nil
 	}
 	in := hostops.NewInFlight()
-	return &addonruntime.HostOps{Broker: hostops.New(in, addonFeatureCheck(a.authDB), limits), InFlight: in, Allowed: allowed}
+	broker := hostops.New(in, addonFeatureCheck(a.authDB), limits)
+	broker.SetAdminCheck(addonAdminCheck(a.authDB))
+	return &addonruntime.HostOps{Broker: broker, InFlight: in, Allowed: allowed}
 }
 
 // RegisterAddonEngineJobs registers the engine job operations with the services
@@ -107,6 +109,22 @@ func addonFeatureCheck(db *gorm.DB) func(userID, feature string) bool {
 			return false
 		}
 		return auth.HasFeatureAccess(db, &u, feature)
+	}
+}
+
+// addonAdminCheck answers whether an active account is an administrator, with
+// the rule of the admin routes (auth.RequireAdmin). Without an account
+// database, or for an account that is not active, the answer is no.
+func addonAdminCheck(db *gorm.DB) func(userID string) bool {
+	return func(userID string) bool {
+		if db == nil || userID == "" {
+			return false
+		}
+		var u auth.User
+		if db.Where("id = ? AND status = ?", userID, auth.StatusActive).First(&u).Error != nil {
+			return false
+		}
+		return u.Role == auth.RoleAdmin
 	}
 }
 

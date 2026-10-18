@@ -35,10 +35,12 @@ type Call struct {
 type Handler func(ctx context.Context, call Call) (json.RawMessage, error)
 
 // Spec declares one host operation. Scope is "read" or "apply". Feature is
-// the permission the actor must hold; it is required.
+// the permission the actor must hold; it is required. Admin marks an operation
+// only an administrator may run, on top of the feature.
 type Spec struct {
 	Op, Scope, Feature string
 	Idempotent         bool
+	Admin              bool
 	Handler            Handler
 }
 
@@ -52,6 +54,7 @@ const (
 type Broker struct {
 	inflight *InFlight
 	has      func(userID, feature string) bool
+	admin    func(userID string) bool
 	limits   contract.Limits
 	now      func() time.Time
 
@@ -72,6 +75,11 @@ type cached struct {
 func New(inflight *InFlight, has func(userID, feature string) bool, limits contract.Limits) *Broker {
 	return &Broker{inflight: inflight, has: has, limits: limits, now: time.Now, specs: map[string]Spec{}, done: map[string]*cached{}}
 }
+
+// SetAdminCheck sets the answer to whether a user is an administrator. It is
+// the check of the operations marked Admin; without it every such operation is
+// refused. It is set once, before the broker serves.
+func (b *Broker) SetAdminCheck(admin func(userID string) bool) { b.admin = admin }
 
 // Register adds an operation. It refuses a duplicate, a malformed name, an
 // unknown scope, a missing feature and a missing handler.
@@ -171,6 +179,12 @@ func (b *Broker) Handler(addonID, credential string, allowed []string) http.Hand
 		actor := env.Authority.Actor
 		if b.has == nil || (actor.Mode != "local-owner" && !b.has(actor.UserID, spec.Feature)) {
 			refuse(w, http.StatusForbidden, contract.HostFeature, "feature not granted")
+			return
+		}
+		// The owner of a local-owner install is its administrator. Named users
+		// are checked against the user store, as the admin routes check them.
+		if spec.Admin && actor.Mode != "local-owner" && (b.admin == nil || !b.admin(actor.UserID)) {
+			refuse(w, http.StatusForbidden, contract.HostFeature, "administrator required")
 			return
 		}
 		timeout := b.limits.ReadTimeout
