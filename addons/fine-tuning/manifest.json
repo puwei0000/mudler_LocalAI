@@ -24,7 +24,9 @@
   "capabilities": {
     "tools": [
       "resource-exists",
+      "fine-tune-list",
       "fine-tune-start",
+      "fine-tune-dataset",
       "fine-tune-status",
       "fine-tune-checkpoints",
       "fine-tune-stop",
@@ -32,9 +34,19 @@
     ],
     "toolDefinitions": [
       {
+        "name": "fine-tune-list",
+        "kind": "read",
+        "description": "List the fine-tuning jobs of the person you are talking to, newest first, including jobs started in the web page. A model can only control jobs it started.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "fine-tune-start",
         "kind": "create",
-        "description": "Propose a new fine-tuning job. A person confirms it in the approval card; nothing starts before that. A model can only control jobs it started.",
+        "description": "Propose a new fine-tuning job. A person confirms it in the approval card; nothing starts before that. datasetSource is a Hugging Face ID or a reference from fine-tune-dataset. A model can only control jobs it started.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -78,7 +90,7 @@
             },
             "datasetSource": {
               "type": "string",
-              "description": "Dataset as a Hugging Face ID or a dataset reference the host issued. A local path is refused.",
+              "description": "Dataset as a Hugging Face ID or a reference from fine-tune-dataset. A local path is refused.",
               "maxLength": 256
             },
             "datasetSplit": {
@@ -130,9 +142,34 @@
         }
       },
       {
+        "name": "fine-tune-dataset",
+        "kind": "create",
+        "description": "Propose sending a small text dataset (up to 900 KiB, a .jsonl, .json, .csv or .txt file) to the server. A person confirms it. The reference it returns is the datasetSource of fine-tune-start, works for that person only and is lost when the server restarts. A model can only control jobs it started.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "File name of the dataset, ending in .jsonl, .json, .csv or .txt. No folder.",
+              "maxLength": 255
+            },
+            "content": {
+              "type": "string",
+              "description": "The dataset as UTF-8 text, 1 byte to 900 KiB.",
+              "maxLength": 921600
+            }
+          },
+          "required": [
+            "name",
+            "content"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
         "name": "fine-tune-status",
         "kind": "read",
-        "description": "Show the status of a fine-tuning job that a tool started. A model can only control jobs it started.",
+        "description": "Show the status of a fine-tuning job that a tool started, or the reference of a dataset that fine-tune-dataset sent. A model can only control jobs it started.",
         "inputSchema": {
           "type": "object",
           "properties": {

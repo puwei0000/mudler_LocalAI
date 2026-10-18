@@ -437,11 +437,17 @@ func TestManifestDeclaresTheToolsAndTheResourceMapping(t *testing.T) {
 	for _, d := range m.Capabilities.ToolDefinitions {
 		kinds[d.Name] = d.Kind
 	}
-	want := map[string]string{"fine-tune-status": "read", "fine-tune-checkpoints": "read", "fine-tune-start": "create", "fine-tune-stop": "write", "fine-tune-export": "write"}
+	want := map[string]string{"fine-tune-list": "read", "fine-tune-status": "read", "fine-tune-checkpoints": "read", "fine-tune-start": "create", "fine-tune-dataset": "create", "fine-tune-stop": "write", "fine-tune-export": "write"}
 	if !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("kinds %v", kinds)
 	}
 	for _, d := range m.Capabilities.ToolDefinitions {
+		if d.Name == "fine-tune-list" && !contract.IsResourceless(d) {
+			t.Fatal("the list tool must declare no resource")
+		}
+		if d.Name != "fine-tune-list" && contract.IsResourceless(d) {
+			t.Fatalf("%s must not be resource-less", d.Name)
+		}
 		if len(d.Description) >= 400 || !strings.Contains(d.Description, "started") {
 			t.Fatalf("%s: the description must be short and say that only jobs a tool started can be controlled", d.Name)
 		}
@@ -493,4 +499,117 @@ func TestStartSchemaHasTheTask20FieldsAndTheNameTheHostNeeds(t *testing.T) {
 		return
 	}
 	t.Fatal("no start definition")
+}
+
+func TestListReadsTheCallersJobsWithoutAResource(t *testing.T) {
+	eng := &fakeEngine{result: map[string]any{"finetune.list": map[string]any{"jobs": []any{map[string]any{"id": "ui-job", "status": "completed"}}}}}
+	rt := New(eng, t.TempDir())
+	res, err := rt.Read(ctx, envelope("fine-tune-list", "r1", "", ""))
+	if err != nil || !strings.Contains(string(res.Payload), "ui-job") {
+		t.Fatalf("%v %s", err, res.Payload)
+	}
+	if got := eng.ops(); !reflect.DeepEqual(got, []string{"finetune.list"}) {
+		t.Fatalf("ops %v", got)
+	}
+	if c := eng.last("finetune.list"); c.args != nil {
+		t.Fatalf("the list takes no argument, got %v", c.args)
+	}
+	if _, err := rt.Read(ctx, envelope("fine-tune-list", "r2", "", `{"userId":"other"}`)); !errors.Is(err, protocol.ErrBadRequest) {
+		t.Fatalf("an argument must be refused, got %v", err)
+	}
+	var nilClient *hostclient.Client
+	if _, err := New(nilClient, t.TempDir()).Read(ctx, envelope("fine-tune-list", "r3", "", "")); !errors.Is(err, hostclient.ErrNoHostOps) {
+		t.Fatalf("no endpoint: %v", err)
+	}
+}
+
+const datasetJSON = `{"name":"data.jsonl","content":"{\"text\":\"a\"}\n"}`
+
+func TestDatasetIsSentOnceAndItsRefComesBackOnlyThroughTheResource(t *testing.T) {
+	eng := &fakeEngine{result: map[string]any{"finetune.dataset": map[string]any{"datasetRef": "0000000a-data.jsonl"}}}
+	rt := New(eng, t.TempDir())
+	p, err := rt.Preview(ctx, envelope("fine-tune-dataset", "create-d1", "d1", datasetJSON))
+	if err != nil || p.Revision.Schema == 0 || len(eng.ops()) != 0 {
+		t.Fatalf("%v %+v %v", err, p, eng.ops())
+	}
+	if strings.Contains(string(p.Summary), "text") {
+		t.Fatalf("the approval card must not carry the content: %s", p.Summary)
+	}
+	rec, err := rt.Apply(ctx, envelope("fine-tune-dataset", "create-d1", "d1", datasetJSON), p.Revision)
+	if err != nil || rec.State != contract.ReceiptCommitted || !strings.Contains(string(rec.Result.Payload), "0000000a-data.jsonl") {
+		t.Fatalf("%v %+v", err, rec)
+	}
+	if _, err := rt.Apply(ctx, envelope("fine-tune-dataset", "create-d1", "d1", datasetJSON), p.Revision); err != nil || eng.count("finetune.dataset") != 1 {
+		t.Fatalf("sent %d times (%v)", eng.count("finetune.dataset"), err)
+	}
+	if a := eng.last("finetune.dataset").args; a["name"] != "data.jsonl" || a["content"] == nil || len(a) != 2 {
+		t.Fatalf("host operation args %v", a)
+	}
+	// The resource is the dataset: its status gives the reference to the owner of the resource.
+	st, err := rt.Read(ctx, envelope("fine-tune-status", "r1", "d1", ""))
+	if err != nil || !strings.Contains(string(st.Payload), `"datasetRef":"0000000a-data.jsonl"`) || !strings.Contains(string(st.Payload), `"kind":"dataset"`) {
+		t.Fatalf("%v %s", err, st.Payload)
+	}
+	if n := len(eng.ops()); n != 1 {
+		t.Fatalf("the status of a dataset must not call the engine: %v", eng.ops())
+	}
+	if ok, err := exists(t, rt, "d1"); err != nil || !ok {
+		t.Fatalf("exists %v %v", ok, err)
+	}
+	// A dataset is not a job.
+	for _, tool := range []string{"fine-tune-checkpoints"} {
+		if _, err := rt.Read(ctx, envelope(tool, "r2", "d1", "")); !errors.Is(err, protocol.ErrNotFound) {
+			t.Fatalf("%s: %v", tool, err)
+		}
+	}
+	if _, err := rt.Apply(ctx, envelope("fine-tune-stop", "s1", "d1", `{}`), contract.Revision{Schema: 1, Data: 1}); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("stop: %v", err)
+	}
+}
+
+func TestDatasetRefusesWhatTheHostWouldRefuse(t *testing.T) {
+	rt := New(&fakeEngine{}, t.TempDir())
+	big := strings.Repeat("a", 900<<10+1)
+	for name, args := range map[string]string{
+		"empty":         `{"name":"d.jsonl","content":""}`,
+		"too large":     `{"name":"d.jsonl","content":"` + big + `"}`,
+		"a folder":      `{"name":"a/d.jsonl","content":"x"}`,
+		"parent":        `{"name":"../d.jsonl","content":"x"}`,
+		"wrong type":    `{"name":"d.exe","content":"x"}`,
+		"only the type": `{"name":".jsonl","content":"x"}`,
+		"extra field":   `{"name":"d.jsonl","content":"x","path":"/etc"}`,
+	} {
+		if _, err := rt.Preview(ctx, envelope("fine-tune-dataset", "o-"+name, "d9", args)); !errors.Is(err, protocol.ErrBadRequest) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	// The largest allowed dataset passes.
+	ok := `{"name":"d.jsonl","content":"` + strings.Repeat("a", 900<<10) + `"}`
+	if _, err := rt.Preview(ctx, envelope("fine-tune-dataset", "o-ok", "d9", ok)); err != nil {
+		t.Fatalf("900 KiB: %v", err)
+	}
+}
+
+func TestStartPassesADatasetRefAndRefusesAnotherUsersRefWithoutKeepingAJob(t *testing.T) {
+	eng := &fakeEngine{result: map[string]any{"finetune.start": map[string]any{"id": "job-1", "status": "queued"}}}
+	rt := New(eng, t.TempDir())
+	args := `{"name":"run","model":"org/base","datasetSource":"0000000a-data.jsonl"}`
+	if _, err := rt.Apply(ctx, envelope("fine-tune-start", "create-r1", "r1", args), contract.Revision{Schema: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if eng.last("finetune.start").args["datasetSource"] != "0000000a-data.jsonl" {
+		t.Fatalf("args %v", eng.last("finetune.start").args)
+	}
+	// The host refuses a reference that was issued to another user.
+	eng.result["finetune.start"] = &contract.HostError{Code: contract.HostBadRequest, Message: "datasetSource is not a dataset reference of this user"}
+	_, err := rt.Apply(ctx, envelope("fine-tune-start", "create-r2", "r2", `{"name":"run","model":"org/base","datasetSource":"0000000b-theirs.jsonl"}`), contract.Revision{Schema: 1})
+	if !errors.Is(err, protocol.ErrBadRequest) {
+		t.Fatalf("want a bad request, got %v", err)
+	}
+	if _, err := rt.Read(ctx, envelope("fine-tune-status", "r3", "r2", "")); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("a refused start must not leave a job: %v", err)
+	}
+	if _, err := rt.Receipt(ctx, "create-r2"); !errors.Is(err, protocol.ErrNotFound) {
+		t.Fatalf("a refused start must not leave a receipt: %v", err)
+	}
 }

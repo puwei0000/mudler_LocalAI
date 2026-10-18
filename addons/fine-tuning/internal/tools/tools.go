@@ -14,7 +14,9 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mudler/LocalAI/addons/internal/hostclient"
 	"github.com/mudler/LocalAI/addons/internal/protocol"
@@ -25,7 +27,9 @@ import (
 // the exact values of arguments.tool.
 const (
 	ToolResourceExists = "resource-exists"
+	ToolList           = "fine-tune-list"
 	ToolStart          = "fine-tune-start"
+	ToolDataset        = "fine-tune-dataset"
 	ToolStatus         = "fine-tune-status"
 	ToolCheckpoints    = "fine-tune-checkpoints"
 	ToolStop           = "fine-tune-stop"
@@ -34,10 +38,11 @@ const (
 
 // Tools is the declared tool set of this add-on, in manifest order.
 //
-// There is no list tool. The host admits every read of a tool on one resource
-// of the caller, so a tool cannot list jobs it did not start; the page lists
-// the jobs of the user through the core route instead.
-var Tools = []string{ToolResourceExists, ToolStart, ToolStatus, ToolCheckpoints, ToolStop, ToolExport}
+// fine-tune-list is a read tool that names no resource: it lists the jobs of the
+// calling user, the ones started in the UI included. The host runs it as that
+// user and the host operation scopes the answer to the same user. Every other
+// tool works on a resource that a tool created.
+var Tools = []string{ToolResourceExists, ToolList, ToolStart, ToolDataset, ToolStatus, ToolCheckpoints, ToolStop, ToolExport}
 
 // Engine is the host operation channel. *hostclient.Client implements it, and
 // a nil client answers hostclient.ErrNoHostOps.
@@ -57,6 +62,12 @@ var (
 )
 
 const maxNameRunes = 80
+
+// maxDatasetBytes is the bound of an inline dataset, the one of the host
+// operation.
+const maxDatasetBytes = 900 << 10
+
+var datasetExt = []string{".jsonl", ".json", ".csv", ".txt"}
 
 type runtime struct {
 	eng Engine
@@ -103,6 +114,14 @@ type engineStart struct {
 	MaxSteps       int64   `json:"maxSteps,omitempty"`
 	AdapterRank    int64   `json:"adapterRank,omitempty"`
 	AdapterAlpha   int64   `json:"adapterAlpha,omitempty"`
+}
+
+// datasetArgs are the arguments of fine-tune-dataset. The name is the file
+// name of the dataset and the label of the resource.
+type datasetArgs struct {
+	Tool    string `json:"tool"`
+	Name    string `json:"name"`
+	Content string `json:"content"`
 }
 
 type stopArgs struct {
@@ -166,12 +185,20 @@ func mapErr(err error) error {
 	return err
 }
 
+// jobOf is the job of the resource. A dataset resource is not a job.
 func (r *runtime) jobOf(env contract.Envelope) (job, error) {
-	j, ok := r.j.job(env.Request.ResourceID)
-	if env.Request.ResourceID == "" || !ok {
+	j, ok := r.entryOf(env)
+	if !ok || j.Dataset {
 		return job{}, protocol.ErrNotFound
 	}
 	return j, nil
+}
+
+func (r *runtime) entryOf(env contract.Envelope) (job, bool) {
+	if env.Request.ResourceID == "" {
+		return job{}, false
+	}
+	return r.j.job(env.Request.ResourceID)
 }
 
 func (r *runtime) Read(ctx context.Context, env contract.Envelope) (contract.Result, error) {
@@ -186,6 +213,11 @@ func (r *runtime) Read(ctx context.Context, env contract.Envelope) (contract.Res
 		if !ok {
 			return contract.Result{Payload: payload(map[string]bool{"exists": false})}, nil
 		}
+		if j.Dataset {
+			// The reference lives in the host and the journal; there is no
+			// engine job to ask.
+			return contract.Result{Payload: payload(map[string]bool{"exists": true})}, nil
+		}
 		err := r.eng.Do(ctx, op, "finetune.get", map[string]string{"jobId": j.JobID}, nil)
 		var he *contract.HostError
 		switch {
@@ -197,10 +229,29 @@ func (r *runtime) Read(ctx context.Context, env contract.Envelope) (contract.Res
 		// The engine could not answer. The host settles a creation only on an
 		// explicit answer, so this is an error and never "does not exist".
 		return contract.Result{}, err
-	case ToolStatus:
-		j, err := r.jobOf(env)
-		if err != nil {
+	case ToolList:
+		// No resource: the host runs this read as the calling user and the
+		// host operation lists only that user's jobs.
+		var a struct {
+			Tool string `json:"tool"`
+		}
+		if err := decode(env.Request.Arguments, &a); err != nil {
 			return contract.Result{}, err
+		}
+		var got json.RawMessage
+		if err := r.eng.Do(ctx, op, "finetune.list", nil, &got); err != nil {
+			return contract.Result{}, mapErr(err)
+		}
+		return contract.Result{Payload: got}, nil
+	case ToolStatus:
+		j, ok := r.entryOf(env)
+		if !ok {
+			return contract.Result{}, protocol.ErrNotFound
+		}
+		if j.Dataset {
+			return contract.Result{Payload: payload(map[string]any{
+				"name": j.Name, "revision": contract.Revision{Schema: schema, Data: j.Revision}, "kind": "dataset", "datasetRef": j.Ref,
+			})}, nil
 		}
 		var got map[string]any
 		if err := r.eng.Do(ctx, op, "finetune.get", map[string]string{"jobId": j.JobID}, &got); err != nil {
@@ -269,6 +320,23 @@ func (r *runtime) Preview(_ context.Context, env contract.Envelope) (contract.Pr
 		out.Revision = contract.Revision{Schema: schema, Data: 0}
 		out.Summary = payload(map[string]any{"count": 1, "sample": map[string]string{"action": "start fine-tuning job", "name": nameOf(a), "model": a.Model}})
 		return out, nil
+	case ToolDataset:
+		var a datasetArgs
+		if err := decode(env.Request.Arguments, &a); err != nil {
+			return out, err
+		}
+		if err := checkDataset(a); err != nil {
+			return out, err
+		}
+		if _, taken := r.j.job(env.Request.ResourceID); taken {
+			if _, done := r.j.receipt(env.Request.OperationID); !done {
+				return out, protocol.ErrConflict
+			}
+		}
+		out.Revision = contract.Revision{Schema: schema, Data: 0}
+		// The card shows the name and the size, never the content.
+		out.Summary = payload(map[string]any{"count": 1, "sample": map[string]any{"action": "send dataset", "name": a.Name, "bytes": len(a.Content)}})
+		return out, nil
 	case ToolStop, ToolExport:
 		j, err := r.jobOf(env)
 		if err != nil {
@@ -298,6 +366,20 @@ func (r *runtime) Preview(_ context.Context, env contract.Envelope) (contract.Pr
 	return out, protocol.ErrBadRequest
 }
 
+// checkDataset applies the rules of the host operation early, so a card is not
+// shown for a dataset the host would refuse.
+func checkDataset(a datasetArgs) error {
+	if a.Content == "" || len(a.Content) > maxDatasetBytes || !utf8.ValidString(a.Content) || len(a.Name) == 0 || len(a.Name) > 255 || strings.ContainsAny(a.Name, `/\`) || a.Name == "." || a.Name == ".." {
+		return protocol.ErrBadRequest
+	}
+	for _, ext := range datasetExt {
+		if strings.HasSuffix(a.Name, ext) && len(a.Name) > len(ext) {
+			return nil
+		}
+	}
+	return protocol.ErrBadRequest
+}
+
 func nameOf(a startArgs) string {
 	if a.Name != "" {
 		return a.Name
@@ -318,6 +400,8 @@ func (r *runtime) Apply(ctx context.Context, env contract.Envelope, rev contract
 	switch tool {
 	case ToolStart:
 		return r.applyStart(ctx, env)
+	case ToolDataset:
+		return r.applyDataset(ctx, env)
 	case ToolStop:
 		var a stopArgs
 		if err := decode(env.Request.Arguments, &a); err != nil {
@@ -387,6 +471,44 @@ func (r *runtime) applyStart(ctx context.Context, env contract.Envelope) (contra
 	// uncertain, so the host asks again with the same operation ID and the
 	// engine answers it with the same job.
 	if err := r.j.commit(res, &job{JobID: started.ID, Name: nameOf(a), Revision: 1}, rec); err != nil {
+		return contract.Receipt{}, err
+	}
+	return rec, nil
+}
+
+// applyDataset sends the inline dataset through the host operation, which
+// returns a reference only the calling user can use, and remembers it for the
+// resource. The reference is in the receipt the person sees and in the status
+// of the resource, which only the owner of the resource can read.
+func (r *runtime) applyDataset(ctx context.Context, env contract.Envelope) (contract.Receipt, error) {
+	var a datasetArgs
+	if err := decode(env.Request.Arguments, &a); err != nil {
+		return contract.Receipt{}, err
+	}
+	if err := checkDataset(a); err != nil {
+		return contract.Receipt{}, err
+	}
+	res, op := env.Request.ResourceID, env.Request.OperationID
+	if res == "" {
+		return contract.Receipt{}, protocol.ErrBadRequest
+	}
+	if _, taken := r.j.job(res); taken {
+		return contract.Receipt{}, protocol.ErrConflict
+	}
+	var stored struct {
+		DatasetRef string `json:"datasetRef"`
+	}
+	if err := r.eng.Do(ctx, op, "finetune.dataset", map[string]string{"name": a.Name, "content": a.Content}, &stored); err != nil {
+		return contract.Receipt{}, mapErr(err)
+	}
+	if stored.DatasetRef == "" {
+		return contract.Receipt{}, errors.New("the engine stored a dataset and returned no reference")
+	}
+	rec := contract.Receipt{
+		OperationID: op, State: contract.ReceiptCommitted, Revision: contract.Revision{Schema: schema, Data: 1},
+		Result: contract.Result{Payload: payload(map[string]string{"datasetRef": stored.DatasetRef})},
+	}
+	if err := r.j.commit(res, &job{Name: a.Name, Dataset: true, Ref: stored.DatasetRef, Revision: 1}, rec); err != nil {
 		return contract.Receipt{}, err
 	}
 	return rec, nil
