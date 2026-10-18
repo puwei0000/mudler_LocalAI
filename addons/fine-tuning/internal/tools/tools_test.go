@@ -590,7 +590,7 @@ func TestDatasetRefusesWhatTheHostWouldRefuse(t *testing.T) {
 	}
 }
 
-func TestStartPassesADatasetRefAndRefusesAnotherUsersRefWithoutKeepingAJob(t *testing.T) {
+func TestStartPassesADatasetRefAndKeepsNoJobWhenTheHostRefusesIt(t *testing.T) {
 	eng := &fakeEngine{result: map[string]any{"finetune.start": map[string]any{"id": "job-1", "status": "queued"}}}
 	rt := New(eng, t.TempDir())
 	args := `{"name":"run","model":"org/base","datasetSource":"0000000a-data.jsonl"}`
@@ -600,7 +600,7 @@ func TestStartPassesADatasetRefAndRefusesAnotherUsersRefWithoutKeepingAJob(t *te
 	if eng.last("finetune.start").args["datasetSource"] != "0000000a-data.jsonl" {
 		t.Fatalf("args %v", eng.last("finetune.start").args)
 	}
-	// The host refuses a reference that was issued to another user.
+	// The host refuses the reference (the per-user check is proven in the host tests); the add-on only maps the refusal and keeps nothing.
 	eng.result["finetune.start"] = &contract.HostError{Code: contract.HostBadRequest, Message: "datasetSource is not a dataset reference of this user"}
 	_, err := rt.Apply(ctx, envelope("fine-tune-start", "create-r2", "r2", `{"name":"run","model":"org/base","datasetSource":"0000000b-theirs.jsonl"}`), contract.Revision{Schema: 1})
 	if !errors.Is(err, protocol.ErrBadRequest) {

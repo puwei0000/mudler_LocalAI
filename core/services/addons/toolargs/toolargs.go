@@ -25,7 +25,8 @@ var (
 	ErrInvalid = errors.New("addon tool arguments are invalid")
 )
 
-// MaxArgumentBytes bounds the arguments of one call. It equals the payload
+// MaxArgumentBytes bounds the arguments of one call as the add-on receives
+// them, with the tool key the host adds. It equals the payload
 // limit of the add-on contract, so a tool that takes an inline dataset of up to
 // 900 KiB can be called by a model.
 const MaxArgumentBytes = 1 << 20
@@ -97,6 +98,12 @@ func Bind(tool string, parameters map[string]any, raw json.RawMessage, omitResou
 	in["tool"] = toolValue
 	body, err := json.Marshal(in)
 	if err != nil {
+		return "", nil, ErrInvalid
+	}
+	// The limit is on what the add-on receives, and the host adds the tool key.
+	// Bounding the bound body keeps it within the payload limit of the
+	// contract, so a call that Bind accepts is never refused later for size.
+	if len(body) > MaxArgumentBytes {
 		return "", nil, ErrInvalid
 	}
 	return resource, body, nil

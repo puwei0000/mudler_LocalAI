@@ -731,6 +731,8 @@ reserves the resource. A `read` tool may leave `resourceId` out when it answers
 about the person who calls it and not about a resource, for example a list of
 that person's own items. The host runs such a read without a resource, binds the
 envelope to the calling user, and the add-on must scope its answer to that user.
+The host operation the add-on calls must scope by the actor of the envelope; the
+add-on never takes a user from the arguments.
 A `write` or `schema` tool, and a `read` tool that offers `resourceId`, must
 require it.
 

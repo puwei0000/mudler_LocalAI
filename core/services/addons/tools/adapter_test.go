@@ -353,6 +353,34 @@ var _ = Describe("Addon tool adapter", func() {
 		})
 	})
 
+	Describe("the argument limit", func() {
+		It("accepts a call whose bound body is exactly 1 MiB, end to end, and refuses one byte more", func() {
+			echo := contract.ToolDefinition{Name: "echo", Kind: "read", Description: "x",
+				InputSchema: args(`{"type":"object","properties":{"content":{"type":"string"}},"required":["content"],"additionalProperties":false}`)}
+			g := &fake{list: apps.List{Apps: []apps.App{{ID: "sample", Name: "sample", Generation: 1, Enabled: true, State: "running",
+				Tools: []string{"echo"}, ToolDefinitions: []contract.ToolDefinition{echo}}}}}
+			ad := tools.NewToolAdapter(g)
+			const toolKey = len(`,"tool":"echo"`)
+			body := func(n int) json.RawMessage {
+				const frame = `{"content":""}`
+				return args(`{"content":"` + strings.Repeat("a", n-len(frame)) + `"}`)
+			}
+			_, e := ad.Execute(context.Background(), member, "addon__sample__echo", body(tools.MaxArgumentBytes-toolKey))
+			Expect(e).NotTo(HaveOccurred())
+			Expect(g.dispatched).To(HaveLen(1))
+			req := g.dispatched[0].Request
+			Expect(len(req.Arguments)).To(Equal(tools.MaxArgumentBytes))
+			// What the add-on receives passes the contract's own envelope check.
+			env := contract.Envelope{Request: req, Authority: contract.Authority{Actor: member, Scope: "read", ExpiresAt: time.Now().Add(time.Minute)}}
+			req.Generation = 1
+			env.Request = req
+			Expect(env.Validate(time.Now(), contract.DefaultLimits())).To(Succeed())
+			_, e = ad.Execute(context.Background(), member, "addon__sample__echo", body(tools.MaxArgumentBytes-toolKey+1))
+			Expect(errors.Is(e, tools.ErrInvalidArguments)).To(BeTrue())
+			Expect(g.dispatched).To(HaveLen(1), "a refused call never reaches the owner")
+		})
+	})
+
 	Describe("authority", func() {
 		It("has no way to confirm, cancel or resolve a proposal", func() {
 			var backend tools.Backend
