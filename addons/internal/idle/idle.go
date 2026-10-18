@@ -10,9 +10,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net"
-	"os"
-	"path/filepath"
 
 	"github.com/mudler/LocalAI/addons/internal/protocol"
 	"github.com/mudler/LocalAI/pkg/addons/contract"
@@ -44,24 +41,9 @@ func (Runtime) OpenOutput(context.Context, contract.Envelope, string) (io.ReadCl
 	return nil, ErrNoTools
 }
 
-// Run is the whole behaviour of a UI add-on executable: the owner starts it
-// with "--localai-addon-v1", descriptor 3 is a bound loopback listener and
-// descriptor 4 carries the startup object. It returns the process exit code.
+// Run is the whole behaviour of a UI add-on executable. It is protocol.Run
+// with the runtime that refuses every operation. It returns the process exit
+// code.
 func Run(args []string) int {
-	if len(args) != 2 || args[1] != "--localai-addon-v1" {
-		return 2
-	}
-	startup, rest, err := protocol.ReadStartup(os.NewFile(4, "startup"))
-	if err != nil || !filepath.IsAbs(startup.DataDir) {
-		return 3
-	}
-	protocol.ExitWithParent(rest)
-	listener, err := net.FileListener(os.NewFile(3, "listener"))
-	if err != nil {
-		return 6
-	}
-	if err := protocol.Serve(context.Background(), listener, startup, Runtime{}); err != nil {
-		return 8
-	}
-	return 0
+	return protocol.Run(args, func(protocol.Startup) contract.Runtime { return Runtime{} })
 }

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/mudler/LocalAI/pkg/addons/contract"
@@ -183,4 +184,28 @@ func Serve(ctx context.Context, l net.Listener, startup Startup, rt contract.Run
 		return err
 	}
 	return nil
+}
+
+// Run is the whole behaviour of an add-on executable: the owner starts it with
+// "--localai-addon-v1", descriptor 3 is a bound loopback listener and
+// descriptor 4 carries the startup object. The factory builds the runtime
+// from that object, so a runtime can use the host fields of it. It returns the
+// process exit code.
+func Run(args []string, factory func(Startup) contract.Runtime) int {
+	if len(args) != 2 || args[1] != "--localai-addon-v1" {
+		return 2
+	}
+	startup, rest, err := ReadStartup(os.NewFile(4, "startup"))
+	if err != nil || !filepath.IsAbs(startup.DataDir) {
+		return 3
+	}
+	ExitWithParent(rest)
+	listener, err := net.FileListener(os.NewFile(3, "listener"))
+	if err != nil {
+		return 6
+	}
+	if err := Serve(context.Background(), listener, startup, factory(startup)); err != nil {
+		return 8
+	}
+	return 0
 }
