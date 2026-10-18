@@ -5922,7 +5922,7 @@ test('readSse stops when the signal aborts', async () => {
 
 - [ ] **Step 2: Run to see them fail**
 
-Run: `node --test addons/internal/tools-ui/test/`
+Run: `node --test 'addons/internal/tools-ui/test/*.test.mjs'`
 Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/tools.js` and `../src/sse.js`.
 
 - [ ] **Step 3: Create the source**
@@ -5931,7 +5931,7 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `../src/tools.js` and `../src/sse
 
 - [ ] **Step 4: Run, then commit**
 
-Run: `node --test addons/internal/tools-ui/test/`
+Run: `node --test 'addons/internal/tools-ui/test/*.test.mjs'`
 Expected: PASS.
 
 ```bash

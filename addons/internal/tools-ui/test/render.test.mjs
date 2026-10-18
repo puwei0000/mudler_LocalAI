@@ -47,8 +47,7 @@ const draw = async (page, props, viewer) => {
 test('ToolSteps marks the steps before the current one as done', async () => {
   const html = await draw('steps', { steps: [{ key: 'a', label: 'One' }, { key: 'b', label: 'Two' }, { key: 'c', label: 'Three' }], current: 1, label: 'Progress' })
   assert.match(html, /data-testid="tool-steps"/)
-  assert.match(html, /data-step="a"[^>]*>|data-state="done"[^>]*data-step="a"/)
-  assert.match(html, /data-state="done"/)
+  assert.match(html, /<li[^>]*data-state="done"[^>]*data-step="a"/)
   assert.match(html, /data-state="current"/)
   assert.match(html, /data-state="todo"/)
   assert.match(html, /data-icon="check"/)
