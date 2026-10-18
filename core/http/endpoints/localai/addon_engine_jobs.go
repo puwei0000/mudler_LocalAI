@@ -199,3 +199,45 @@ func (q QuantizationProgress) Snapshot(userID, jobID string) (hostops.Progress, 
 func (q QuantizationProgress) StopJob(ctx context.Context, userID, jobID string, _ bool) error {
 	return q.Svc.StopJob(ctx, userID, jobID)
 }
+
+// FineTuneModels adapts the fine-tuning service to the model registration
+// operation. A job the user does not hold is not found, and a job with an
+// export already running is a conflict; the service reports both as plain
+// errors, so they are checked here first.
+type FineTuneModels struct{ Svc *finetune.FineTuneService }
+
+var _ hostops.Exporter = FineTuneModels{}
+
+func (f FineTuneModels) ExportModel(ctx context.Context, userID, jobID string, req schema.ExportRequest) (string, error) {
+	j, err := f.Svc.GetJob(userID, jobID)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", hostops.ErrNotFound, err)
+	}
+	if j.ExportStatus == "exporting" {
+		return "", fmt.Errorf("%w: an export of this job is running", hostops.ErrConflict)
+	}
+	return f.Svc.ExportModel(ctx, userID, jobID, req)
+}
+
+// QuantizationModels adapts the quantization service to the model registration
+// operation. A job the user does not hold is not found, and a job that has not
+// completed, or whose import is running, is a conflict.
+type QuantizationModels struct {
+	Svc *quantization.QuantizationService
+}
+
+var _ hostops.Importer = QuantizationModels{}
+
+func (q QuantizationModels) ImportModel(ctx context.Context, userID, jobID string, req schema.QuantizationImportRequest) (string, error) {
+	j, err := q.Svc.GetJob(userID, jobID)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", hostops.ErrNotFound, err)
+	}
+	if j.Status != "completed" {
+		return "", fmt.Errorf("%w: the job is not completed", hostops.ErrConflict)
+	}
+	if j.ImportStatus == "importing" {
+		return "", fmt.Errorf("%w: an import of this job is running", hostops.ErrConflict)
+	}
+	return q.Svc.ImportModel(ctx, userID, jobID, req)
+}

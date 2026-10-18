@@ -84,6 +84,16 @@ func (a *Application) RegisterAddonEngineProgress(ft, q hostops.ProgressSource) 
 	return hostops.RegisterEngineProgress(a.addonHostOps.Broker, ftp, qp)
 }
 
+// RegisterAddonEngineModels registers the model registration operations over
+// the fine-tuning and quantization services. A nil source registers nothing
+// for its kind.
+func (a *Application) RegisterAddonEngineModels(ex hostops.Exporter, im hostops.Importer) error {
+	if a.addonHostOps == nil {
+		return nil
+	}
+	return hostops.RegisterEngineModels(a.addonHostOps.Broker, ex, im)
+}
+
 // addonFeatureCheck answers whether an active account holds a feature, with
 // the same rule as the route middleware. Without an account database, or for
 // an account that is not active, the answer is no.
