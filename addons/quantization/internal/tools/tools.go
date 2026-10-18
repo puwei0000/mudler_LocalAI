@@ -210,6 +210,9 @@ func (r *runtime) Read(ctx context.Context, env contract.Envelope) (contract.Res
 		}
 		// The engine job ID stays in the add-on. The name and the revision
 		// are what the host reads to label and track the resource.
+		if got == nil {
+			got = map[string]any{}
+		}
 		delete(got, "id")
 		got["name"] = j.Name
 		got["revision"] = contract.Revision{Schema: schema, Data: j.Revision}
