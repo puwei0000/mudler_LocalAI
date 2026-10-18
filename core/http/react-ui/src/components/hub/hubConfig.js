@@ -30,6 +30,27 @@
 
 import { FEATURE_ADDONS } from '../../utils/capabilities.js'
 
+// Fine-tuning and quantization are add-on pages now and have no tab in the Build
+// bar. The Build overview still lists them as cards: their old routes open the
+// add-on while it is usable and the core page otherwise, so a user without the
+// add-on keeps a way in.
+export const buildOverviewTools = [
+  {
+    id: 'fine-tune',
+    labelKey: 'items.fineTune',
+    descriptionKey: 'hub.descriptions.fineTune',
+    icon: 'graduation-cap',
+    items: [{ path: '/app/fine-tune', labelKey: 'items.fineTune', feature: 'fine_tuning' }],
+  },
+  {
+    id: 'quantize',
+    labelKey: 'items.quantize',
+    descriptionKey: 'hub.descriptions.quantize',
+    icon: 'minimize',
+    items: [{ path: '/app/quantize', labelKey: 'items.quantize', feature: 'quantization' }],
+  },
+]
+
 export const buildHub = {
   id: 'build',
   titleKey: 'sections.build',
@@ -83,20 +104,6 @@ export const buildHub = {
       descriptionKey: 'hub.descriptions.jobs',
       icon: 'checklist',
       items: [{ path: '/app/agent-jobs', labelKey: 'items.jobs', feature: 'mcp', requiresAgentPool: true }],
-    },
-    {
-      id: 'fine-tune',
-      labelKey: 'items.fineTune',
-      descriptionKey: 'hub.descriptions.fineTune',
-      icon: 'graduation-cap',
-      items: [{ path: '/app/fine-tune', labelKey: 'items.fineTune', feature: 'fine_tuning' }],
-    },
-    {
-      id: 'quantize',
-      labelKey: 'items.quantize',
-      descriptionKey: 'hub.descriptions.quantize',
-      icon: 'minimize',
-      items: [{ path: '/app/quantize', labelKey: 'items.quantize', feature: 'quantization' }],
     },
     {
       id: 'import',

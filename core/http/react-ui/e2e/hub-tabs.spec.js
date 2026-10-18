@@ -30,8 +30,6 @@ test.describe('Hub tabs: the right tab for each route', () => {
     ['/app/skills', 'skills'],
     ['/app/collections', 'memory'],
     ['/app/agent-jobs', 'jobs'],
-    ['/app/fine-tune', 'fine-tune'],
-    ['/app/quantize', 'quantize'],
     ['/app/import-model', 'import'],
   ]
   for (const [path, id] of build) {
@@ -121,7 +119,7 @@ test.describe('Hub tabs: gating', () => {
     await mockFeatures(page, { agents: false, mcp: false, fine_tuning: false, quantization: false, distributed: false })
     await page.goto('/app/build')
     await expect(tab(page, 'overview')).toBeVisible()
-    for (const id of ['agents', 'skills', 'memory', 'jobs', 'fine-tune', 'quantize']) {
+    for (const id of ['agents', 'skills', 'memory', 'jobs']) {
       await expect(tab(page, id)).toHaveCount(0)
     }
     // The overview lists only what the bar lists.
@@ -137,8 +135,9 @@ test.describe('Hub tabs: gating', () => {
     for (const id of ['skills', 'memory', 'jobs', 'import', 'voices', 'faces']) {
       await expect(tab(page, id)).toHaveCount(0)
     }
-    // Fine-tune and quantize are feature flags with no permission for this user.
+    // The Build hub no longer lists fine-tuning or quantization at all.
     await expect(tab(page, 'fine-tune')).toHaveCount(0)
+    await expect(tab(page, 'quantize')).toHaveCount(0)
   })
 
   test('a non-admin user gets no Operate entry in the sidebar', async ({ page }) => {

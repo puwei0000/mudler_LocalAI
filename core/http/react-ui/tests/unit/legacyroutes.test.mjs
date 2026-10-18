@@ -72,3 +72,27 @@ test('the Build hub has no Faces tab', async () => {
   const { buildHub } = await import('../../src/components/hub/hubConfig.js')
   assert.ok(!buildHub.tabs.some(t => t.id === 'faces' || t.id === 'voices'))
 })
+
+test('the fine-tune and quantize routes open their add-on pages, around the existing Feature and ToolOff', () => {
+  const lines = router.split('\n')
+  const rows = [
+    { from: '/app/fine-tune', to: '/app/addons/fine-tuning/jobs', addon: 'fine-tuning', tool: 'fineTune', feature: 'fine_tuning', path: 'fine-tune' },
+    { from: '/app/quantize', to: '/app/addons/quantization/jobs', addon: 'quantization', tool: 'quantize', feature: 'quantization', path: 'quantize' },
+  ]
+  for (const r of rows) {
+    assert.ok(MIGRATION_ROUTES.some(m => m.from === r.from && m.to === r.to && m.kind === 'addon-page'), `no row for ${r.from}`)
+    const entry = lines.find(l => l.includes(`{ path: '${r.path}', element:`))
+    assert.ok(entry?.includes(`<MovedPage addon="${r.addon}" page="jobs">`), `${r.path} is not wrapped`)
+    assert.ok(entry.includes(`<Feature feature="${r.feature}" disabled={<ToolOff tool="${r.tool}" />}>`), `${r.path} lost its Feature and ToolOff`)
+  }
+})
+
+test('the Build hub has no fine-tune or quantize tab', async () => {
+  const { buildHub } = await import('../../src/components/hub/hubConfig.js')
+  assert.ok(!buildHub.tabs.some(t => t.id === 'fine-tune' || t.id === 'quantize'))
+})
+
+test('the Build overview keeps the fine-tune and quantize cards, linked to the old routes', async () => {
+  const { buildOverviewTools } = await import('../../src/components/hub/hubConfig.js')
+  assert.deepEqual(buildOverviewTools.map(t => [t.id, t.items[0].path]), [['fine-tune', '/app/fine-tune'], ['quantize', '/app/quantize']])
+})

@@ -61,10 +61,10 @@ test.describe('Navigation', () => {
     await page.goto('/app/agents')
     const bar = page.locator('.dk-hubtabs')
     await expect(bar).toBeVisible()
-    for (const id of ['overview', 'agents', 'skills', 'memory', 'jobs', 'fine-tune', 'quantize', 'import']) {
+    for (const id of ['overview', 'agents', 'skills', 'memory', 'jobs', 'import']) {
       await expect(bar.locator(`[data-hub-tab="${id}"]`)).toBeVisible()
     }
-    await expect(bar.locator('a[href="/app/fine-tune"]')).toBeVisible()
+    await expect(bar.locator('[data-hub-tab="fine-tune"], [data-hub-tab="quantize"]')).toHaveCount(0)
     await expect(bar.locator('[data-hub-tab="faces"]')).toHaveCount(0)
     await expect(bar.locator('[data-hub-tab="agents"]')).toHaveAttribute('aria-current', 'page')
   })

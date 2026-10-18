@@ -339,6 +339,7 @@ test.describe('Add-on navigation: the Voice recognition page', () => {
 
 // The built Face module, served the same way. dist/ is not committed, so the
 // spec builds it once per run with the builder of the add-on.
+const FT_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../addons/fine-tuning/ui/dist')
 const FACE_DIST = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../addons/face/ui/dist')
 const FACE_BASE = `/api/addons/face/assets/${'e'.repeat(64)}`
 
@@ -351,6 +352,21 @@ const faceApp = () => app({
   id: 'face', name: 'face', title: 'Face', icon: undefined, generation: 1, version: '0.1.0', mainPage: '/app/addons/face/recognition',
   ui: { entry: `${FACE_BASE}/ui/face.js`, css: [`${FACE_BASE}/ui/face.css`], sdk: { min: 2, max: 2 }, pages: ['recognition'], navigation: [], chatActions: [] },
 })
+
+const FT_BASE = `/api/addons/fine-tuning/assets/${'f'.repeat(64)}`
+const ftApp = () => app({
+  id: 'fine-tuning', name: 'fine-tuning', title: 'Fine-tuning', icon: undefined, generation: 1, version: '0.1.0', mainPage: '/app/addons/fine-tuning/jobs',
+  ui: { entry: `${FT_BASE}/ui/fine-tuning.js`, css: [`${FT_BASE}/ui/fine-tuning.css`], sdk: { min: 2, max: 2 }, pages: ['jobs'], navigation: [], chatActions: [] },
+})
+
+async function serveFineTuning(page) {
+  await page.route(/\/api\/addons\/fine-tuning\/assets\//, route => {
+    const file = new URL(route.request().url()).pathname.split('/').slice(6).join('/')
+    const known = { 'ui/fine-tuning.js': 'text/javascript', 'ui/fine-tuning.css': 'text/css' }
+    if (!known[file]) return route.fulfill({ status: 403, json: { error: { type: 'addon_error', message: 'Addon request denied' } } })
+    return route.fulfill({ status: 200, contentType: known[file], headers: { 'cache-control': 'no-store' }, body: fs.readFileSync(path.join(FT_DIST, file)) })
+  })
+}
 
 async function serveFace(page) {
   await page.route(/\/api\/addons\/face\/assets\//, route => {
@@ -409,6 +425,44 @@ test.describe('Add-on navigation: the Face recognition page', () => {
     await page.goto('/app/addons/face/recognition')
     await expect(page.getByTestId('face-off')).toBeVisible()
     await expect(page.getByTestId('faces-page')).toHaveCount(0)
+  })
+
+  test('a member without fine_tuning sees the off notice inside the add-on, and the core call answers 403', async ({ page }) => {
+    await setup(page, { apps: [ftApp()] })
+    await page.route('**/api/auth/status', route => route.fulfill({ json: sessionFor(MEMBER, { addons: true, fine_tuning: false }) }))
+    await page.route('**/api/fine-tuning/jobs', route => route.fulfill({ status: 403, json: { error: 'forbidden' } }))
+    await serveFineTuning(page)
+    await page.goto('/app/addons/fine-tuning/jobs')
+    await expect(page.getByTestId('tool-off')).toBeVisible()
+  })
+
+  test('an old fine-tuning link opens the core page when the add-on is not installed', async ({ page }) => {
+    await setup(page, { apps: [] })
+    await page.goto('/app/fine-tune')
+    await expect(page).toHaveURL(/\/app\/fine-tune$/)
+  })
+
+  test('an old fine-tuning link opens the add-on when it is installed and running', async ({ page }) => {
+    await setup(page, { apps: [ftApp()] })
+    await serveFineTuning(page)
+    await page.goto('/app/fine-tune')
+    await expect(page).toHaveURL(/\/app\/addons\/fine-tuning\/jobs$/)
+  })
+
+  test('an old quantization link opens the add-on when it is installed and running', async ({ page }) => {
+    await setup(page, { apps: [app({ id: 'quantization', name: 'quantization', title: 'Quantization', icon: undefined, mainPage: '/app/addons/quantization/jobs', ui: { entry: `/api/addons/quantization/assets/${'a'.repeat(64)}/ui/quantization.js`, css: [], sdk: { min: 2, max: 2 }, pages: ['jobs'], navigation: [], chatActions: [] } })] })
+    await page.goto('/app/quantize')
+    await expect(page).toHaveURL(/\/app\/addons\/quantization\/jobs$/)
+  })
+
+  test('the Build hub has no fine-tuning or quantization tab', async ({ page }) => {
+    await setup(page)
+    await asFaceAdmin(page)
+    await page.goto('/app/build')
+    await expect(page.locator('.dk-hubtabs')).toBeVisible()
+    await expect(page.getByRole('tab', { name: /Fine-tun/ })).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: /Quantiz/ })).toHaveCount(0)
+    await expect(page.locator('.dk-hubtabs [data-hub-tab="fine-tune"], .dk-hubtabs [data-hub-tab="quantize"]')).toHaveCount(0)
   })
 
   test('the Build hub shows no Faces tab', async ({ page }) => {

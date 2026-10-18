@@ -39,4 +39,6 @@ export const MIGRATION_ROUTES = Object.freeze([
   { from: '/app/voice', to: '/app/addons/voice/recognition', kind: 'addon-page' },
   { from: '/app/voice-library', to: '/app/addons/voice/library', kind: 'addon-page' },
   { from: '/app/voice-library/new', to: '/app/addons/voice/create', kind: 'addon-page' },
+  { from: '/app/fine-tune', to: '/app/addons/fine-tuning/jobs', kind: 'addon-page' },
+  { from: '/app/quantize', to: '/app/addons/quantization/jobs', kind: 'addon-page' },
 ])
