@@ -64,7 +64,7 @@ func RegisterEngineJobs(b *Broker, ft FineTuner, q Quantizer, backends BackendLi
 		return errors.New("engine jobs: a backend lister is required")
 	}
 	if ft != nil {
-		for _, s := range fineTuneSpecs(ft, backends) {
+		for _, s := range fineTuneSpecs(b, ft, backends) {
 			if err := b.Register(s); err != nil {
 				return err
 			}
@@ -80,7 +80,7 @@ func RegisterEngineJobs(b *Broker, ft FineTuner, q Quantizer, backends BackendLi
 	return nil
 }
 
-func fineTuneSpecs(ft FineTuner, backends BackendLister) []Spec {
+func fineTuneSpecs(b *Broker, ft FineTuner, backends BackendLister) []Spec {
 	return []Spec{
 		{Op: "finetune.start", Scope: "apply", Feature: featureFineTuning, Idempotent: true, Handler: func(ctx context.Context, c Call) (json.RawMessage, error) {
 			var a struct {
@@ -103,7 +103,13 @@ func fineTuneSpecs(ft FineTuner, backends BackendLister) []Spec {
 			if !validRef(a.Model) {
 				return nil, refusedField("model")
 			}
-			if !datasetID(a.DatasetSource) {
+			if datasetRefShape.MatchString(a.DatasetSource) {
+				path, ok := b.resolveDataset(userKey(c), a.DatasetSource)
+				if !ok {
+					return nil, fmt.Errorf("%w: datasetSource is not a dataset reference of this user", ErrBadRequest)
+				}
+				a.DatasetSource = path
+			} else if !datasetID(a.DatasetSource) {
 				return nil, refusedField("datasetSource")
 			}
 			if a.LearningRate < 0 || a.NumEpochs < 0 || a.BatchSize < 0 || a.MaxSteps < 0 || a.AdapterRank < 0 || a.AdapterAlpha < 0 {

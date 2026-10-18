@@ -4,7 +4,9 @@ package localai
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mudler/LocalAI/core/config"
@@ -279,4 +281,52 @@ func (q QuantizationModels) ImportModel(ctx context.Context, userID, jobID strin
 		return "", fmt.Errorf("%w: an import of this job is running", hostops.ErrConflict)
 	}
 	return q.Svc.ImportModel(ctx, userID, jobID, req)
+}
+
+// maxDatasetRefs bounds the paths the adapter keeps. The host forgets a
+// reference at the same bound, so an older one resolves to nothing.
+const maxDatasetRefs = 256
+
+// FineTuneDatasets stores an inline dataset through the fine-tuning service and
+// keeps the path of each reference it issued, for the host to resolve.
+type FineTuneDatasets struct {
+	Svc   *finetune.FineTuneService
+	mu    sync.Mutex
+	paths map[string]string
+	order []string
+}
+
+var _ hostops.DatasetStore = (*FineTuneDatasets)(nil)
+
+// NewFineTuneDatasets builds the dataset store over the fine-tuning service.
+func NewFineTuneDatasets(svc *finetune.FineTuneService) *FineTuneDatasets {
+	return &FineTuneDatasets{Svc: svc, paths: map[string]string{}}
+}
+
+// Put stores the dataset and returns its file name, which carries no directory.
+func (f *FineTuneDatasets) Put(name string, data []byte) (string, error) {
+	path, err := f.Svc.UploadDataset(name, data)
+	if err != nil {
+		return "", err
+	}
+	ref := filepath.Base(path)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.paths[ref]; !ok {
+		f.order = append(f.order, ref)
+	}
+	f.paths[ref] = path
+	for len(f.order) > maxDatasetRefs {
+		delete(f.paths, f.order[0])
+		f.order = f.order[1:]
+	}
+	return ref, nil
+}
+
+// Resolve answers the stored path of a reference this adapter issued.
+func (f *FineTuneDatasets) Resolve(ref string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.paths[ref]
+	return p, ok
 }

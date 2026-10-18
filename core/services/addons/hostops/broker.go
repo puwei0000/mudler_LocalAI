@@ -61,6 +61,8 @@ type Broker struct {
 	mu    sync.Mutex
 	specs map[string]Spec
 	done  map[string]*cached
+	// datasets is set by RegisterEngineDatasets and read by finetune.start.
+	datasets *datasetIndex
 }
 
 type cached struct {

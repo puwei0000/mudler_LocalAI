@@ -96,6 +96,15 @@ func (a *Application) RegisterAddonEngineModels(ex hostops.Exporter, im hostops.
 	return hostops.RegisterEngineModels(a.addonHostOps.Broker, ex, im)
 }
 
+// RegisterAddonEngineDatasets registers the inline dataset operation over the
+// fine-tuning dataset store. A nil store registers nothing.
+func (a *Application) RegisterAddonEngineDatasets(ds hostops.DatasetStore) error {
+	if a.addonHostOps == nil {
+		return nil
+	}
+	return hostops.RegisterEngineDatasets(a.addonHostOps.Broker, ds)
+}
+
 // addonFeatureCheck answers whether an active account holds a feature, with
 // the same rule as the route middleware. Without an account database, or for
 // an account that is not active, the answer is no.

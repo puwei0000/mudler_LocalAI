@@ -354,3 +354,38 @@ func TestDatasetSourceAcceptsHuggingFaceAndGalleryIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestStartAcceptsADatasetRefAsDatasetSource(t *testing.T) {
+	ft := &fakeFT{}
+	ds := &fakeDatasets{}
+	b := New(NewInFlight(), func(string, string) bool { return true }, contract.DefaultLimits())
+	if err := RegisterEngineJobs(b, ft, nil, backends{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterEngineDatasets(b, ds); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := call(t, b.specs["finetune.dataset"], "named-user", "u1", datasetArgs(t, "x.jsonl", "[]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		DatasetRef string `json:"datasetRef"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	start := b.specs["finetune.start"]
+	if _, err := call(t, start, "named-user", "u1", `{"model":"org/base","datasetSource":"`+out.DatasetRef+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := ft.started[len(ft.started)-1].DatasetSource; got != ds.paths[out.DatasetRef] {
+		t.Fatalf("the service got %q, want the stored path", got)
+	}
+	if _, err := call(t, start, "named-user", "u2", `{"model":"org/base","datasetSource":"`+out.DatasetRef+`"}`); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("another user's reference: want ErrBadRequest, got %v", err)
+	}
+	if _, err := call(t, start, "named-user", "u1", `{"model":"org/base","datasetSource":"ffffffff-nope.jsonl"}`); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("an unknown reference: want ErrBadRequest, got %v", err)
+	}
+}
