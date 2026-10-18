@@ -25,8 +25,10 @@ var (
 	ErrInvalid = errors.New("addon tool arguments are invalid")
 )
 
-// MaxArgumentBytes bounds the arguments of one call.
-const MaxArgumentBytes = 256 << 10
+// MaxArgumentBytes bounds the arguments of one call. It equals the payload
+// limit of the add-on contract, so a tool that takes an inline dataset of up to
+// 900 KiB can be called by a model.
+const MaxArgumentBytes = 1 << 20
 
 var resourceID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 

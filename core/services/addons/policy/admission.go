@@ -706,6 +706,22 @@ func (p *Policy) Resolve(ctx context.Context, actor contract.Actor, request cont
 	return key, nil
 }
 
+// AdmitAddon runs a read that names no resource. The account must be current
+// and the add-on must not be held; the work itself is the add-on's answer for
+// the actor, so no resource role applies.
+func (p *Policy) AdmitAddon(ctx context.Context, actor contract.Actor, addonID string, run func(context.Context) error) error {
+	if run == nil || addonID == "" {
+		return ErrForbidden
+	}
+	if err := p.current(ctx, actor); err != nil {
+		return err
+	}
+	if p.isHeld(addonID) {
+		return errHeld
+	}
+	return run(ctx)
+}
+
 // Gateway adapts the policy to the gateway's Admission and ResourceResolver.
 // Output describes an already-ingested private artifact through the Outputs
 // source, which the artifact store implements; without one Output denies.
@@ -724,6 +740,10 @@ type GatewayProvider struct {
 
 func (g *GatewayProvider) Admit(ctx context.Context, actor contract.Actor, key ResourceKey, action string, run func(context.Context) error) error {
 	return g.p.Admit(ctx, actor, key, ParseAction(action), run)
+}
+
+func (g *GatewayProvider) AdmitAddon(ctx context.Context, actor contract.Actor, addonID string, run func(context.Context) error) error {
+	return g.p.AdmitAddon(ctx, actor, addonID, run)
 }
 
 func (g *GatewayProvider) Resolve(ctx context.Context, actor contract.Actor, request contract.Request) (ResourceKey, error) {

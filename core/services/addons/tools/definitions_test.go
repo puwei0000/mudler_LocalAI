@@ -104,8 +104,13 @@ var _ = Describe("Manifest tool definitions", func() {
 			"open schema": func(m *contract.Manifest) {
 				m.Capabilities.ToolDefinitions[0].InputSchema = json.RawMessage(`{"type":"object","properties":{"resourceId":{"type":"string"}},"required":["resourceId"]}`)
 			},
-			"no resource": func(m *contract.Manifest) {
-				m.Capabilities.ToolDefinitions[0].InputSchema = schema(`{"table":{"type":"string"}}`, `["table"]`, "")
+			// A read tool may name no resource; a tool that changes data may not.
+			"no resource on a write": func(m *contract.Manifest) {
+				for i := range m.Capabilities.ToolDefinitions {
+					if m.Capabilities.ToolDefinitions[i].Kind == "write" {
+						m.Capabilities.ToolDefinitions[i].InputSchema = schema(`{"table":{"type":"string"}}`, `["table"]`, "")
+					}
+				}
 			},
 			"resource on create": func(m *contract.Manifest) {
 				for i := range m.Capabilities.ToolDefinitions {

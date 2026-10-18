@@ -37,6 +37,14 @@ type Admission interface {
 	Admit(context.Context, contract.Actor, ResourceKey, string, func(context.Context) error) error
 }
 
+// AddonAdmission is the admission of a read that names no resource. It checks
+// the account and that the add-on is not held, and nothing else: there is no
+// resource whose role could apply. An Admission that does not implement it
+// has no such reads.
+type AddonAdmission interface {
+	AdmitAddon(ctx context.Context, actor contract.Actor, addonID string, run func(context.Context) error) error
+}
+
 // Resolver returns a host-recorded binding, not an addon or model assertion.
 // Output is an opaque host record bound to the requesting principal/operation.
 type ResourceResolver interface {
@@ -60,16 +68,29 @@ func (g *Gateway) read(ctx context.Context, a contract.Actor, r contract.Request
 	if g.Admission == nil || g.Resolver == nil {
 		return out, ErrForbidden
 	}
-	key, e := g.Resolver.Resolve(ctx, a, r)
-	if e != nil || key.AddonID != r.AddonID || key.ResourceID == "" {
-		return out, ErrForbidden
+	var admit func(run func(context.Context) error) error
+	aa, hasAddonAdmission := g.Admission.(AddonAdmission)
+	if r.ResourceID == "" && hasAddonAdmission && g.resourceless(ctx, r) {
+		// A read tool that declares no resource runs without one. The add-on
+		// answers for the actor of the envelope, which the host binds here, so
+		// the result is scoped to the calling user.
+		if e := AuthorizeTool(ctx, g.toolSource(), r.AddonID, r.Generation, r.Arguments); e != nil {
+			return out, e
+		}
+		admit = func(run func(context.Context) error) error { return aa.AdmitAddon(ctx, a, r.AddonID, run) }
+	} else {
+		key, e := g.Resolver.Resolve(ctx, a, r)
+		if e != nil || key.AddonID != r.AddonID || key.ResourceID == "" {
+			return out, ErrForbidden
+		}
+		r.ResourceID = key.ResourceID
+		// A tool the add-on did not declare never reaches it.
+		if e := AuthorizeTool(ctx, g.toolSource(), r.AddonID, r.Generation, r.Arguments); e != nil {
+			return out, e
+		}
+		admit = func(run func(context.Context) error) error { return g.Admission.Admit(ctx, a, key, "read", run) }
 	}
-	r.ResourceID = key.ResourceID
-	// A tool the add-on did not declare never reaches it.
-	if e := AuthorizeTool(ctx, g.toolSource(), r.AddonID, r.Generation, r.Arguments); e != nil {
-		return out, e
-	}
-	err = g.Admission.Admit(ctx, a, key, "read", func(ctx context.Context) error {
+	err = admit(func(ctx context.Context) error {
 		if e := g.revalidate(ctx, a); e != nil {
 			return e
 		}
@@ -105,6 +126,32 @@ func (g *Gateway) read(ctx context.Context, a contract.Actor, r contract.Request
 	}
 	return g.Artifacts.Adopt(ctx, a, r, out)
 }
+
+// resourceless reports a request that names a read tool whose definition in
+// the verified manifest declares no resource. Anything else, an unreadable
+// manifest included, is false and takes the resource path, which denies a
+// request without a resource.
+func (g *Gateway) resourceless(ctx context.Context, r contract.Request) bool {
+	tool, named := NamedTool(r.Arguments)
+	if !named {
+		return false
+	}
+	src, ok := g.toolSource().(CapabilitySource)
+	if !ok {
+		return false
+	}
+	caps, err := src.DeclaredCapabilities(ctx, r.AddonID, r.Generation)
+	if err != nil {
+		return false
+	}
+	for _, d := range caps.ToolDefinitions {
+		if d.Name == tool {
+			return contract.IsResourceless(d)
+		}
+	}
+	return false
+}
+
 func (g *Gateway) Relay(ctx context.Context, a contract.Actor, r RelayRequest, w http.ResponseWriter) error {
 	if e := g.revalidate(ctx, a); e != nil {
 		return e

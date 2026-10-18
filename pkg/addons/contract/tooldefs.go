@@ -131,7 +131,8 @@ func validateToolDefinitions(defs []ToolDefinition, tools []string) error {
 // ValidateToolSchema checks the arguments schema of one tool: a bounded
 // object schema built only from the allowed keywords, with no identity or
 // approval property. A tool that works on a resource names it with the
-// resourceId argument; a create tool does not.
+// resourceId argument; a create tool does not, and a read tool may leave it
+// out (see IsResourceless).
 func ValidateToolSchema(raw json.RawMessage, kind string) error {
 	if err := strictJSON(raw, new(map[string]json.RawMessage), MaxToolSchemaBytes); err != nil {
 		return err
@@ -152,8 +153,16 @@ func ValidateToolSchema(raw json.RawMessage, kind string) error {
 		return err
 	}
 	props, _ := root["properties"].(map[string]any)
-	if _, has := props[ResourceArgument]; has == (kind == ToolKindCreate) {
-		return fmt.Errorf("%s is required for a tool of a resource and absent for a create tool", ResourceArgument)
+	_, has := props[ResourceArgument]
+	// A create tool names no resource: the host reserves one. A read tool may
+	// name none either, when it answers about the caller and not about a
+	// resource; the host then scopes the result to the calling user. Every
+	// other tool works on a resource and names it.
+	switch {
+	case kind == ToolKindCreate && has:
+		return fmt.Errorf("%s is absent for a create tool", ResourceArgument)
+	case kind != ToolKindCreate && kind != ToolKindRead && !has:
+		return fmt.Errorf("%s is required for a tool of a resource", ResourceArgument)
 	}
 	req, _ := root["required"].([]any)
 	required := map[string]bool{}
@@ -167,7 +176,7 @@ func ValidateToolSchema(raw json.RawMessage, kind string) error {
 		}
 		required[s] = true
 	}
-	if kind != ToolKindCreate && !required[ResourceArgument] {
+	if has && !required[ResourceArgument] {
 		return fmt.Errorf("%s must be required", ResourceArgument)
 	}
 	return nil
@@ -243,4 +252,21 @@ func walkSchema(node map[string]any, depth int) error {
 		}
 	}
 	return nil
+}
+
+// IsResourceless reports a tool definition that names no resource: a read tool
+// whose schema has no resourceId property. The host runs such a read without a
+// resource and the add-on answers for the calling user only.
+func IsResourceless(d ToolDefinition) bool {
+	if d.Kind != ToolKindRead {
+		return false
+	}
+	var root struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if json.Unmarshal(d.InputSchema, &root) != nil {
+		return false
+	}
+	_, has := root.Properties[ResourceArgument]
+	return !has
 }

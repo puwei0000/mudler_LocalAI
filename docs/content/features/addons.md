@@ -725,6 +725,15 @@ Two more optional capability fields describe the UI-only resource management (se
 | `capabilities.adminTools` | At most 4 tool names that only the host's own UI-only endpoints may run. An admin tool is never in `tools`, never has a tool definition, is never offered to a model and is refused by every model, proposal and typed-read path: the declared-tool rule of those paths reads `tools` only. |
 | `capabilities.resources` | Maps the management operations to tools: `create` (a declared tool of kind `create`), `rename` (a declared tool of kind `schema`), `inspect` (a declared tool of kind `read` whose result is an object with a `name` and a `revision`), `delete` (the one admin tool) and a plain-text singular `noun`. Every field is optional. An admin tool must be the `delete` of the mapping, and a mapping must name tools that exist with the kind it needs. A mapping with `create` or `delete` must also declare the read tool `resource-exists` in `tools`, because the host settles interrupted creations and deletions only on its explicit answer. |
 
+A tool definition names the resource it works on with a required `resourceId`
+argument, with two exceptions. A `create` tool has no `resourceId`: the host
+reserves the resource. A `read` tool may leave `resourceId` out when it answers
+about the person who calls it and not about a resource, for example a list of
+that person's own items. The host runs such a read without a resource, binds the
+envelope to the calling user, and the add-on must scope its answer to that user.
+A `write` or `schema` tool, and a `read` tool that offers `resourceId`, must
+require it.
+
 ### Public API
 
 - `POST /api/addons/dispatch` accepts a contract request. Supported lifecycle actions
