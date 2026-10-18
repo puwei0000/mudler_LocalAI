@@ -389,3 +389,35 @@ func TestStartAcceptsADatasetRefAsDatasetSource(t *testing.T) {
 		t.Fatalf("an unknown reference: want ErrBadRequest, got %v", err)
 	}
 }
+
+func TestASecondUsersListDoesNotShowTheFirstUsersJobs(t *testing.T) {
+	ft := &fakeFT{jobs: map[string]*schema.FineTuneJob{"a": {ID: "a", UserID: "u1"}, "b": {ID: "b", UserID: "u2"}, "c": {ID: "c", UserID: "u1"}}}
+	s := specs(t, ft)
+	ids := func(user string) []string {
+		out, err := call(t, s["finetune.list"], "named-user", user, `{}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Jobs []struct {
+				ID string `json:"id"`
+			} `json:"jobs"`
+		}
+		_ = json.Unmarshal(out, &got)
+		var r []string
+		for _, j := range got.Jobs {
+			r = append(r, j.ID)
+		}
+		return r
+	}
+	if got := ids("u2"); len(got) != 1 || got[0] != "b" {
+		t.Fatalf("user 2 must see only its own job, got %v", got)
+	}
+	if got := ids("u1"); len(got) != 2 {
+		t.Fatalf("user 1 must see its two jobs, got %v", got)
+	}
+	// A user with no job sees none, not the others'.
+	if got := ids("u3"); len(got) != 0 {
+		t.Fatalf("user 3 must see nothing, got %v", got)
+	}
+}
