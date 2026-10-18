@@ -54,7 +54,7 @@ const (
 type Broker struct {
 	inflight *InFlight
 	has      func(userID, feature string) bool
-	admin    func(userID string) bool
+	admin    func(actor contract.Actor) bool
 	limits   contract.Limits
 	now      func() time.Time
 
@@ -76,10 +76,11 @@ func New(inflight *InFlight, has func(userID, feature string) bool, limits contr
 	return &Broker{inflight: inflight, has: has, limits: limits, now: time.Now, specs: map[string]Spec{}, done: map[string]*cached{}}
 }
 
-// SetAdminCheck sets the answer to whether a user is an administrator. It is
-// the check of the operations marked Admin; without it every such operation is
+// SetAdminCheck sets the answer to whether an actor is an administrator. It is
+// the check of the operations marked Admin, and it decides in every mode: the
+// broker does not shortcut the local owner. Without it every such operation is
 // refused. It is set once, before the broker serves.
-func (b *Broker) SetAdminCheck(admin func(userID string) bool) { b.admin = admin }
+func (b *Broker) SetAdminCheck(admin func(actor contract.Actor) bool) { b.admin = admin }
 
 // Register adds an operation. It refuses a duplicate, a malformed name, an
 // unknown scope, a missing feature and a missing handler.
@@ -181,9 +182,7 @@ func (b *Broker) Handler(addonID, credential string, allowed []string) http.Hand
 			refuse(w, http.StatusForbidden, contract.HostFeature, "feature not granted")
 			return
 		}
-		// The owner of a local-owner install is its administrator. Named users
-		// are checked against the user store, as the admin routes check them.
-		if spec.Admin && actor.Mode != "local-owner" && (b.admin == nil || !b.admin(actor.UserID)) {
+		if spec.Admin && (b.admin == nil || !b.admin(actor)) {
 			refuse(w, http.StatusForbidden, contract.HostFeature, "administrator required")
 			return
 		}

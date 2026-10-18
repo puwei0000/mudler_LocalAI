@@ -13,6 +13,7 @@ func ModelNameTaken(dir, name string) bool {
 	if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
 		return true
 	}
-	matches, _ := filepath.Glob(filepath.Join(dir, name+".*"))
-	return len(matches) > 0
+	// A pattern that cannot be matched is not known to be free, so it is taken.
+	matches, err := filepath.Glob(filepath.Join(dir, name+".*"))
+	return err != nil || len(matches) > 0
 }

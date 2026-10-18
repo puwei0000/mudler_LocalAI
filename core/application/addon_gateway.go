@@ -112,16 +112,21 @@ func addonFeatureCheck(db *gorm.DB) func(userID, feature string) bool {
 	}
 }
 
-// addonAdminCheck answers whether an active account is an administrator, with
-// the rule of the admin routes (auth.RequireAdmin). Without an account
-// database, or for an account that is not active, the answer is no.
-func addonAdminCheck(db *gorm.DB) func(userID string) bool {
-	return func(userID string) bool {
-		if db == nil || userID == "" {
+// addonAdminCheck answers whether an actor is an administrator. With an account
+// database the role of the active account decides in every mode, with the rule
+// of the admin routes (auth.RequireAdmin); a local-owner actor is not an
+// administrator by mode alone. Without an account database there are no roles,
+// so the local owner of the install is the administrator and no other actor is.
+func addonAdminCheck(db *gorm.DB) func(actor contract.Actor) bool {
+	return func(actor contract.Actor) bool {
+		if db == nil {
+			return actor.Mode == "local-owner"
+		}
+		if actor.UserID == "" {
 			return false
 		}
 		var u auth.User
-		if db.Where("id = ? AND status = ?", userID, auth.StatusActive).First(&u).Error != nil {
+		if db.Where("id = ? AND status = ?", actor.UserID, auth.StatusActive).First(&u).Error != nil {
 			return false
 		}
 		return u.Role == auth.RoleAdmin

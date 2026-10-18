@@ -102,7 +102,7 @@ func serveAs(t *testing.T, b *Broker, op, mode, user, args string) (int, contrac
 func adminBroker(t *testing.T, ex Exporter, im Importer) *Broker {
 	t.Helper()
 	b := New(NewInFlight(), func(string, string) bool { return true }, contract.DefaultLimits())
-	b.SetAdminCheck(func(user string) bool { return user == "admin" })
+	b.SetAdminCheck(func(actor contract.Actor) bool { return actor.UserID == "admin" })
 	if err := RegisterEngineModels(b, ex, im); err != nil {
 		t.Fatal(err)
 	}
@@ -297,13 +297,16 @@ func TestImportIsAllowedForAnAdmin(t *testing.T) {
 	}
 }
 
-func TestLocalOwnerCountsAsAdminOnlyInLocalOwnerMode(t *testing.T) {
+// The broker does not shortcut the local owner: the admin check decides in
+// every mode, so a local-owner actor the check refuses is refused.
+func TestTheAdminCheckDecidesInEveryMode(t *testing.T) {
 	ex := newExporter("/models/my-model")
+	ex.owner = map[string]string{"j1": "u1"}
 	b := adminBroker(t, ex, nil)
-	if code, out := serveAs(t, b, "finetune.export", "local-owner", "local-owner", `{"jobId":"j1"}`); code != http.StatusOK {
-		t.Fatalf("local owner: %d %+v", code, out.Error)
+	if code, out := serveAs(t, b, "finetune.export", "local-owner", "u1", `{"jobId":"j1"}`); code != http.StatusForbidden || out.Error.Code != contract.HostFeature {
+		t.Fatalf("local-owner actor the check refuses: %d %+v", code, out.Error)
 	}
-	if code, _ := serveAs(t, b, "finetune.export", "named-user", "local-owner", `{"jobId":"j1"}`); code != http.StatusForbidden {
-		t.Fatalf("named user with the owner's id: got %d", code)
+	if ex.calls != 0 {
+		t.Fatalf("service called %d times for a refused actor", ex.calls)
 	}
 }

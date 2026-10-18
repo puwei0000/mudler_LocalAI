@@ -40,6 +40,10 @@ var _ = Describe("ModelNameTaken", func() {
 		Expect(ModelNameTaken(dir, "my-model")).To(BeTrue())
 	})
 
+	It("is taken when the name cannot be matched, so the guard refuses", func() {
+		Expect(ModelNameTaken(dir, "fo[")).To(BeTrue())
+	})
+
 	It("is not taken by a longer name that starts with it", func() {
 		Expect(os.Mkdir(filepath.Join(dir, "my-model-2"), 0750)).To(Succeed())
 		Expect(ModelNameTaken(dir, "my-model")).To(BeFalse())
