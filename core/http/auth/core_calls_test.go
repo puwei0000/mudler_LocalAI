@@ -43,6 +43,8 @@ var _ = Describe("core routes called from an add-on page", func() {
 		e.Use(auth.CSRFMiddleware())
 		e.POST("/v1/face/verify", ok)
 		e.POST("/api/voice-profiles", ok, auth.RequireAdmin())
+		e.POST("/api/fine-tuning/jobs", ok)
+		e.POST("/api/quantization/jobs", ok)
 		member = createTestUser(db, "member@example.com", auth.RoleUser, auth.ProviderLocal)
 		admin = createTestUser(db, "admin@example.com", auth.RoleAdmin, auth.ProviderLocal)
 	})
@@ -50,6 +52,16 @@ var _ = Describe("core routes called from an add-on page", func() {
 	It("answers 403 for a user whose face_recognition feature is off", func() {
 		Expect(auth.UpdateUserPermissions(db, member.ID, auth.PermissionMap{auth.FeatureFaceRecognition: false})).To(Succeed())
 		Expect(call(http.MethodPost, "/v1/face/verify", member)).To(Equal(http.StatusForbidden))
+	})
+
+	It("answers 403 for a user whose fine_tuning feature is off", func() {
+		Expect(auth.UpdateUserPermissions(db, member.ID, auth.PermissionMap{auth.FeatureFineTuning: false})).To(Succeed())
+		Expect(call(http.MethodPost, "/api/fine-tuning/jobs", member)).To(Equal(http.StatusForbidden))
+	})
+
+	It("answers 403 for a user whose quantization feature is off", func() {
+		Expect(auth.UpdateUserPermissions(db, member.ID, auth.PermissionMap{auth.FeatureQuantization: false})).To(Succeed())
+		Expect(call(http.MethodPost, "/api/quantization/jobs", member)).To(Equal(http.StatusForbidden))
 	})
 
 	It("lets the same user through when the feature is on", func() {

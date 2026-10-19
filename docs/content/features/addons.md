@@ -1737,6 +1737,27 @@ administrator-only part, so every user who holds `face_recognition` can use all 
 detect-and-analyze and embedding tools are under **More tools**. The Voice add-on shares the
 same views, built from one source directory into each add-on.
 
+### The Fine-tuning and Quantization add-ons
+
+The Fine-tuning add-on (`fine-tuning`) and the Quantization add-on (`quantization`) are
+packaged add-ons. They are not shipped with LocalAI: install them from **Browse add-ons**
+in the drawer and start them. Once usable, they appear in the drawer and can be pinned.
+The Build hub has no Fine-Tune or Quantize tab.
+
+| Add-on | Page | Path | Who sees it |
+|---|---|---|---|
+| `fine-tuning` | Fine-Tune | `/app/addons/fine-tuning/jobs` | users with the `fine_tuning` feature; the page shows an off notice for anyone else |
+| `quantization` | Quantize | `/app/addons/quantization/jobs` | users with the `quantization` feature; the page shows an off notice for anyone else |
+
+The old links `/app/fine-tune` and `/app/quantize` open the add-on page while the add-on
+is installed and usable, and the same page in the core web UI otherwise. The pages call
+`/api/fine-tuning/*` and `/api/quantization/*` with the signed-in user's own session (see
+"Core routes from add-ons"); the core keeps these routes and checks every call again.
+Both add-ons offer chat tools that propose a job and wait for a person to confirm. They
+reach the engine through [Host operations](#host-operations), and a tool can control only
+a job that a tool started. See [Fine-tuning](../fine-tuning/#fine-tuning-is-an-add-on) and
+[Quantization](../quantization/#quantization-is-an-add-on).
+
 ### The drawer
 
 The drawer is a grid of tiles with a search box. The built-in tiles (Studio, Talk) come

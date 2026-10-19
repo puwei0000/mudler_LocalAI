@@ -449,6 +449,12 @@ test.describe('Add-on navigation: the Face recognition page', () => {
     await expect(page).toHaveURL(/\/app\/addons\/fine-tuning\/jobs$/)
   })
 
+  test('an old quantization link opens the core page when the add-on is not installed', async ({ page }) => {
+    await setup(page, { apps: [] })
+    await page.goto('/app/quantize')
+    await expect(page).toHaveURL(/\/app\/quantize$/)
+  })
+
   test('an old quantization link opens the add-on when it is installed and running', async ({ page }) => {
     await setup(page, { apps: [app({ id: 'quantization', name: 'quantization', title: 'Quantization', icon: undefined, mainPage: '/app/addons/quantization/jobs', ui: { entry: `/api/addons/quantization/assets/${'a'.repeat(64)}/ui/quantization.js`, css: [], sdk: { min: 2, max: 2 }, pages: ['jobs'], navigation: [], chatActions: [] } })] })
     await page.goto('/app/quantize')

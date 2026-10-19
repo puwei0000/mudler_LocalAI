@@ -131,7 +131,13 @@
       "accepts a range that contains the host SDK",
       "accepts a range that spans the host SDK",
       "refuses an add-on built for SDK 1 only on a version 2 host",
-      "keeps the generic message for a range that is malformed"
+      "keeps the generic message for a range that is malformed",
+      "accepts a read tool that names no resource",
+      "keeps a create tool free of the resource argument",
+      "refuses a read tool that offers the resource without requiring it",
+      "refuses a write or schema tool without a resource",
+      "still accepts a read tool that requires its resource",
+      "still accepts a write or schema tool that requires its resource"
     ],
     "report": ".cache/addons/logs/contracts.json"
   },
@@ -1759,7 +1765,11 @@
       "types a withdrawn client, a full slot table, a bad envelope and a missing schema as not sent",
       "keeps a not-sent error an ErrRuntime for callers that do not tell them apart",
       "types a refused connection as not sent",
-      "never types a possibly-sent request as not sent"
+      "never types a possibly-sent request as not sent",
+      "carries the SDK refusal text to the caller of a failed install and keeps the generic error",
+      "installs an add-on whose SDK range contains the host SDK",
+      "returns the SDK refusal text to the administrator and the generic message for an unrelated failure",
+      "returns the same text through a forwarding frontend"
     ],
     "report": ".cache/addons/logs/apps.json",
     "reports": [
